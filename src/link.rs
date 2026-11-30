@@ -28,7 +28,7 @@ pub async fn run(
     bridge: Option<AppBridge>,
     own_name: String,
 ) -> bluer::Result<()> {
-    adapter.set_powered(true).await?;
+    crate::ensure_powered(&adapter).await?;
     tracing::info!(
         adapter = adapter.name(),
         pinned = ?pin,

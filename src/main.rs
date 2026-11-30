@@ -101,7 +101,8 @@ fn assign_adapters(
 /// is to try. Registers a throwaway advertisement; dropping the handle (the
 /// returned value is never bound) unregisters it immediately — a sub-second blip.
 async fn can_advertise(adapter: &bluer::Adapter) -> bool {
-    if adapter.set_powered(true).await.is_err() {
+    if let Err(e) = ensure_powered(adapter).await {
+        tracing::warn!(adapter = adapter.name(), "cannot power adapter: {e}");
         return false;
     }
     let probe = bluer::adv::Advertisement {
@@ -110,7 +111,53 @@ async fn can_advertise(adapter: &bluer::Adapter) -> bool {
         local_name: Some("blebridge-probe".into()),
         ..Default::default()
     };
-    adapter.advertise(probe).await.is_ok()
+    match adapter.advertise(probe).await {
+        Ok(_) => true,
+        Err(e) => {
+            tracing::info!(adapter = adapter.name(), "advertising probe failed: {e}");
+            false
+        }
+    }
+}
+
+/// Power the adapter on, waiting out a power change already in flight. Right
+/// after bluetoothd starts it powers adapters itself (`AutoEnable`), and a
+/// Powered write that lands meanwhile is refused with `org.bluez.Error.Busy`.
+/// That is transient, so retry it (crash-only covers *unexpected* errors) for up
+/// to 20s; anything else, or a radio still busy after that, is returned.
+pub(crate) async fn ensure_powered(adapter: &bluer::Adapter) -> bluer::Result<()> {
+    const RETRY: std::time::Duration = std::time::Duration::from_millis(500);
+    const MAX_RETRIES: u32 = 40;
+    let mut retries = 0;
+    loop {
+        if adapter.is_powered().await? {
+            return Ok(());
+        }
+        match adapter.set_powered(true).await {
+            Ok(()) => return Ok(()),
+            Err(e) if is_power_change_pending(&e) && retries < MAX_RETRIES => {
+                retries += 1;
+                tracing::debug!(
+                    adapter = adapter.name(),
+                    "power change pending, retrying: {e}"
+                );
+                tokio::time::sleep(RETRY).await;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// bluer has no `ErrorKind` for `org.bluez.Error.Busy`; it surfaces as an
+/// internal D-Bus error carrying the BlueZ error name.
+fn is_power_change_pending(e: &bluer::Error) -> bool {
+    match &e.kind {
+        bluer::ErrorKind::InProgress => true,
+        bluer::ErrorKind::Internal(bluer::InternalErrorKind::DBus(name)) => {
+            name == "org.bluez.Error.Busy"
+        }
+        _ => false,
+    }
 }
 
 fn parse_ant_device_number(raw: Option<&str>) -> Result<u16, String> {

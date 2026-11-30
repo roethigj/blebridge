@@ -76,7 +76,7 @@ pub async fn run(
     frames: broadcast::Sender<ForwardFrame>,
     reads: Arc<Mutex<ProxiedReads>>,
 ) -> bluer::Result<()> {
-    adapter.set_powered(true).await?;
+    crate::ensure_powered(&adapter).await?;
 
     // FTMS needs no encryption — a real treadmill never pairs. Bonds are pure
     // liability here: a stored LTK makes BlueZ send an SMP Security Request on
